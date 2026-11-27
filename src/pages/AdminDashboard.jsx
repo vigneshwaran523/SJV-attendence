@@ -523,16 +523,18 @@ async function refresh() {
       (record.workers || []).forEach(worker => {
         const key = `${worker.id || worker.name || "Unknown"}|${worker.name || ""}`;
         if (!team.workers.has(key)) team.workers.set(key, {
-          name: worker.name || "", attendance: Object.fromEntries(dayDates.map(date => [date, { site: "", days: 0 }])),
-          days: 0, rate: Number(worker.rate || 0), payment: 0,
+          name: worker.name || "", attendance: Object.fromEntries(dayDates.map(date => [date, { site: "", days: 0, ot: 0 }])),
+          days: 0, paidDays: 0, rate: Number(worker.rate || 0), payment: 0,
         });
         const row = team.workers.get(key);
         const days = Number(worker.attendanceDays ?? (worker.status === "Present" ? 1 : worker.status === "Half Day" ? 0.5 : 0));
         if (row.attendance[record.date]) {
           row.attendance[record.date].site = worker.site || "";
           row.attendance[record.date].days += days;
+          row.attendance[record.date].ot += Number(worker.ot || 0);
         }
         row.days += days;
+        row.paidDays += days + Number(worker.ot || 0) * 0.5;
         row.rate = Number(worker.rate ?? row.rate);
         row.payment += Number(worker.payment ?? (Number(worker.rate || 0) * (days + Number(worker.ot || 0) * 0.5)));
       });
@@ -546,14 +548,25 @@ async function refresh() {
       const rows = [[`Weekly Attendance report · ${teamId} · ${team.name}`], dayHeaderRow];
       workers.forEach((worker, index) => {
         rows.push([index + 1, worker.name, ...dayDates.flatMap(date => [worker.attendance[date].site, ""]), "", "", "", "", "", ""]);
-        rows.push(["", "", ...dayDates.flatMap(date => ["", worker.attendance[date].days || ""]), worker.days, worker.rate, worker.payment, 0, 0, worker.payment]);
+        rows.push(["", "", ...dayDates.flatMap(date => {
+          const dayTotal = worker.attendance[date].days + worker.attendance[date].ot * 0.5;
+          return ["", dayTotal || ""];
+        }), worker.paidDays, worker.rate, worker.payment, 0, 0, worker.payment]);
+        rows.push(["", "OT", ...dayDates.flatMap(date => ["", worker.attendance[date].ot || ""]), "", "", "", "", "", ""]);
       });
-      rows.push(["", "Grand Total", ...dayDates.flatMap(date => ["", workers.reduce((sum, worker) => sum + worker.attendance[date].days, 0)]),
-        workers.reduce((sum, worker) => sum + worker.days, 0), "", workers.reduce((sum, worker) => sum + worker.payment, 0), "", "", workers.reduce((sum, worker) => sum + worker.payment, 0)]);
+      rows.push(["", "Grand Total", ...dayDates.flatMap(date => ["", workers.reduce((sum, worker) => sum + worker.attendance[date].days + worker.attendance[date].ot * 0.5, 0)]),
+        workers.reduce((sum, worker) => sum + worker.paidDays, 0), "", workers.reduce((sum, worker) => sum + worker.payment, 0), "", "", workers.reduce((sum, worker) => sum + worker.payment, 0)]);
       const sheet = XLSX.utils.aoa_to_sheet(rows);
       const lastColumn = 1 + 1 + dayDates.length * 2 + 6 - 1;
       sheet["!merges"] = [{ s: { r: 0, c: 0 }, e: { r: 0, c: lastColumn } },
         ...dayDates.map((_, index) => ({ s: { r: 1, c: 2 + index * 2 }, e: { r: 1, c: 3 + index * 2 } }))];
+      workers.forEach((_, index) => {
+        const firstWorkerRow = 2 + index * 3;
+        sheet["!merges"].push(
+          { s: { r: firstWorkerRow, c: 0 }, e: { r: firstWorkerRow + 2, c: 0 } },
+          { s: { r: firstWorkerRow, c: 1 }, e: { r: firstWorkerRow + 1, c: 1 } },
+        );
+      });
       sheet["!cols"] = [{ wch: 7 }, { wch: 22 }, ...dayDates.flatMap(() => [{ wch: 17 }, { wch: 8 }]),
         { wch: 12 }, { wch: 16 }, { wch: 14 }, { wch: 12 }, { wch: 14 }, { wch: 12 }];
       sheet["!freeze"] = { xSplit: 2, ySplit: 2 };
