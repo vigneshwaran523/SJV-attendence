@@ -26,6 +26,29 @@ export async function getAdminRoster() {
   return { workers, teamLeaders };
 }
 
+export async function getAdminSites() {
+  const snapshot = await getDocs(collection(db, "sites"));
+  return snapshot.docs.map((item) => ({ id: item.id, ...item.data() }));
+}
+
+export async function addSite(name) {
+  const cleanName = String(name || "").trim().replace(/\s+/g, " ");
+  if (!cleanName) throw new Error("Enter a site name.");
+  if (cleanName.length > 80) throw new Error("Site names must be 80 characters or fewer.");
+  const siteId = cleanName.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+  if (!siteId) throw new Error("Use at least one letter or number in the site name.");
+  const siteRef = doc(db, "sites", siteId);
+  await runTransaction(db, async (transaction) => {
+    const existing = await transaction.get(siteRef);
+    if (existing.exists() && existing.data().active !== false) {
+      throw new Error(`The site “${existing.data().name || cleanName}” already exists.`);
+    }
+    const siteData = { name: cleanName, active: true, updatedAt: serverTimestamp() };
+    if (existing.exists()) transaction.update(siteRef, siteData);
+    else transaction.set(siteRef, { ...siteData, createdAt: serverTimestamp() });
+  });
+}
+
 export async function createWorker({ id, name, role, rate, site, teamLeaderEmployeeId }) {
   const workerId = String(id || "").trim().toUpperCase();
   const cleanName = String(name || "").trim();
@@ -61,12 +84,26 @@ export async function createWorker({ id, name, role, rate, site, teamLeaderEmplo
 export async function updateWorker(workerId, changes) {
   const allowed = {};
   if (typeof changes.active === "boolean") allowed.active = changes.active;
+  if (typeof changes.name === "string") allowed.name = changes.name.trim();
+  if (typeof changes.role === "string") allowed.role = changes.role.trim() || "Worker";
+  if (changes.rate !== undefined) {
+    const rate = Number(changes.rate);
+    if (!Number.isFinite(rate) || rate < 0) throw new Error("Enter a valid non-negative daily rate.");
+    allowed.rate = rate;
+  }
+  if (typeof changes.site === "string") allowed.site = changes.site.trim();
   if (typeof changes.teamLeaderEmployeeId === "string") {
     allowed.teamLeaderEmployeeId = changes.teamLeaderEmployeeId.trim().toUpperCase();
   }
+  if (typeof allowed.name === "string" && !allowed.name) throw new Error("Worker name cannot be empty.");
   if (Object.keys(allowed).length === 0) return;
   allowed.updatedAt = serverTimestamp();
   await updateDoc(doc(db, "workers", workerId), allowed);
+}
+
+export async function updateSiteStatus(siteId, active) {
+  if (typeof active !== "boolean") throw new Error("Choose an active or inactive site status.");
+  await updateDoc(doc(db, "sites", siteId), { active, updatedAt: serverTimestamp() });
 }
 
 export async function updateTeamLeaderStatus(uid, status) {

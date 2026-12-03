@@ -20,6 +20,7 @@ import { requestWorkerRemoval } from "../services/admin";
 import { signOut } from "../services/auth";
 import { useAuth } from "../auth/AuthProvider";
 import {
+  getActiveSites,
   getAttendanceForDate,
   getMyAttendance,
   getMyEditRequests,
@@ -50,6 +51,7 @@ export default function Attendance() {
   const [rows, setRows] = useState([]);
   const [workers, setWorkers] = useState([]);
   const [teamRoster, setTeamRoster] = useState([]);
+  const [siteOptions, setSiteOptions] = useState(sites);
   const [rosterLoading, setRosterLoading] = useState(false);
   const [search, setSearch] = useState("");
   const [note, setNote] = useState("");
@@ -86,10 +88,15 @@ export default function Attendance() {
     }
     let active = true;
     setRosterLoading(true);
-    getTeamWorkers(emp)
-      .then((loadedWorkers) => {
+    Promise.all([getTeamWorkers(emp), getActiveSites().catch(() => [])])
+      .then(([loadedWorkers, activeSites]) => {
         if (!active) return;
         setTeamRoster(loadedWorkers);
+        setSiteOptions([...new Set([
+          ...sites,
+          ...activeSites,
+          ...loadedWorkers.map((worker) => worker.site).filter(Boolean),
+        ])].sort((a, b) => a.localeCompare(b)));
         setError(
           loadedWorkers.length
             ? ""
@@ -167,6 +174,10 @@ export default function Attendance() {
       ),
     [workers, search],
   );
+  const availableSites = useMemo(() => [...new Set([
+    ...siteOptions,
+    ...workers.flatMap((worker) => [worker.site, worker.otSite]).filter(Boolean),
+  ])].sort((a, b) => a.localeCompare(b)), [siteOptions, workers]);
   const totals = useMemo(() => {
     const present = workers.filter((worker) => worker.status === "Present").length;
     const half = workers.filter((worker) => worker.status === "Half Day").length;
@@ -183,10 +194,19 @@ export default function Attendance() {
   };
   const paymentTotal = workers.reduce((sum, worker) => sum + paymentFor(worker), 0);
   const siteTotals = Object.values(workers.reduce((totalsBySite, worker) => {
-    const site = worker.site || "Unassigned";
-    if (!totalsBySite[site]) totalsBySite[site] = { site, amount: 0, workers: 0 };
-    totalsBySite[site].amount += paymentFor(worker);
-    totalsBySite[site].workers += 1;
+    const workSite = worker.site || "Unassigned";
+    const otSite = worker.otSite || workSite;
+    const attendanceDays = worker.status === "Present" ? 1 : worker.status === "Half Day" ? 0.5 : 0;
+    const basePayment = Number(worker.rate || 0) * attendanceDays;
+    const otPayment = Number(worker.rate || 0) * Number(worker.ot || 0) * 0.5;
+    const allocations = new Map();
+    if (basePayment > 0) allocations.set(workSite, basePayment);
+    if (otPayment > 0) allocations.set(otSite, (allocations.get(otSite) || 0) + otPayment);
+    allocations.forEach((amount, site) => {
+      if (!totalsBySite[site]) totalsBySite[site] = { site, amount: 0, workers: 0 };
+      totalsBySite[site].amount += amount;
+      totalsBySite[site].workers += 1;
+    });
     return totalsBySite;
   }, {}));
   const isEditable = !dateLoading && !dateCheckFailed && (!dateRecord || dateRecord.editAllowed === true);
@@ -194,7 +214,15 @@ function changeWorker(id, changes) {
     if (!isEditable) return;
     setWorkers((current) =>
       current.map((worker) =>
-        worker.id === id ? { ...worker, ...changes } : worker,
+        worker.id === id
+          ? {
+              ...worker,
+              ...changes,
+              ...(Object.hasOwn(changes, "site") && Number(worker.ot || 0) === 0
+                ? { otSite: changes.site }
+                : {}),
+            }
+          : worker,
       ),
     );
     setMessage("");
@@ -231,6 +259,11 @@ function changeWorker(id, changes) {
       setError("This attendance date is locked. Request admin permission before submitting changes.");
       return;
     }
+    const missingOtSite = workers.find((worker) => worker.status === "Present" && Number(worker.ot || 0) > 0 && !(worker.otSite || worker.site));
+    if (missingOtSite) {
+      setError(`Select the overtime site for ${missingOtSite.name}.`);
+      return;
+    }
     setBusy(true);
     setError("");
     setMessage("");
@@ -238,7 +271,7 @@ function changeWorker(id, changes) {
       const rosterSummary = workers
         .map(
           (worker) =>
-            `${worker.name} (${worker.id}): ${worker.status}, Site ${worker.site || "Not selected"}, OT ${Number(worker.ot || 0)} half-day units`,
+            `${worker.name} (${worker.id}): ${worker.status}, Site ${worker.site || "Not selected"}, OT ${Number(worker.ot || 0)} half-day units at ${worker.otSite || worker.site || "Not selected"}`,
         )
         .join("\n");
       const fullNote = [
@@ -680,6 +713,7 @@ function changeWorker(id, changes) {
                             onClick={() =>
                               changeWorker(worker.id, {
                                 ot: Math.min(20, Number(worker.ot || 0) + 1),
+                                otSite: worker.otSite || worker.site || "",
                               })
                             }
                             aria-label="Increase overtime"
@@ -707,9 +741,24 @@ function changeWorker(id, changes) {
                       className="w-full min-w-0 rounded-lg border border-slate-300 bg-white px-2 py-2 text-xs text-slate-800"
                     >
                       <option value="">Select site</option>
-                      {sites.map((siteName) => <option key={siteName} value={siteName}>{siteName}</option>)}
+                      {availableSites.map((siteName) => <option key={siteName} value={siteName}>{siteName}</option>)}
                     </select>
                   </div>
+                  {worker.status === "Present" && Number(worker.ot || 0) > 0 && (
+                    <div className="col-span-2 flex min-w-0 flex-col gap-1">
+                      <label htmlFor={`ot-site-${worker.id}`} className="text-[10px] font-semibold text-slate-500">Overtime Site</label>
+                      <select
+                        id={`ot-site-${worker.id}`}
+                        value={worker.otSite || worker.site || ""}
+                        disabled={!isEditable}
+                        onChange={(event) => changeWorker(worker.id, { otSite: event.target.value })}
+                        className="w-full min-w-0 rounded-lg border border-slate-300 bg-white px-2 py-2 text-xs text-slate-800"
+                      >
+                        <option value="">Select OT site</option>
+                        {availableSites.map((siteName) => <option key={siteName} value={siteName}>{siteName}</option>)}
+                      </select>
+                    </div>
+                  )}
                 </div>
               </article>
             );

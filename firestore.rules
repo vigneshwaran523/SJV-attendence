@@ -44,6 +44,12 @@ service cloud.firestore {
       allow delete: if false;
     }
 
+    match /sites/{siteId} {
+      allow read: if admin() || (leader() && resource.data.active == true);
+      allow create, update: if admin();
+      allow delete: if false;
+    }
+
     match /employeeRemovalRequests/{requestId} {
       allow create: if leaderOwns(request.resource.data.teamLeaderId)
         && get(/databases/$(database)/documents/workers/$(request.resource.data.employeeId)).data.teamLeaderEmployeeId == userData().employeeId

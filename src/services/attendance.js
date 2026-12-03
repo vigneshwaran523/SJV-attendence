@@ -44,6 +44,7 @@ export async function getTeamWorkers(employeeId) {
         role: String(data.role || "Worker"),
         rate: Number(data.rate) || 0,
         site: String(data.site || ""),
+        otSite: String(data.site || ""),
         active: data.active !== false,
         status: "Present",
         ot: 0,
@@ -57,6 +58,16 @@ export async function getTeamWorkers(employeeId) {
       };
     })
     .filter((worker) => worker.active);
+}
+
+export async function getActiveSites() {
+  const snapshot = await getDocs(
+    query(collection(db, "sites"), where("active", "==", true)),
+  );
+  return snapshot.docs
+    .map((siteDoc) => String(siteDoc.data().name || "").trim())
+    .filter(Boolean)
+    .sort((a, b) => a.localeCompare(b));
 }
 
 export async function getAttendanceForDate(employeeId, date) {
@@ -218,6 +229,14 @@ export async function updateAttendanceReview(recordId, status) {
     let overtimeCount = 0;
     let totalPayment = 0;
     const siteTotals = new Map();
+    const addSiteAmount = (siteName, amount) => {
+      if (amount <= 0) return;
+      const site = String(siteName || "Unassigned");
+      const siteTotal = siteTotals.get(site) || { site, amount: 0, workers: 0 };
+      siteTotal.amount = Math.round((siteTotal.amount + amount + Number.EPSILON) * 100) / 100;
+      siteTotal.workers += 1;
+      siteTotals.set(site, siteTotal);
+    };
     const workers = (Array.isArray(record.workers) ? record.workers : []).map((submitted) => {
       const id = String(submitted.id || "");
       const worker = teamWorkers.get(id);
@@ -240,10 +259,11 @@ export async function updateAttendanceReview(recordId, status) {
       const attendanceDays = statusValue === "Present" ? 1 : statusValue === "Half Day" ? 0.5 : 0;
       const payment = Math.round((rate * (attendanceDays + ot * 0.5) + Number.EPSILON) * 100) / 100;
       const site = String(submitted.site || worker.site || "Unassigned");
-      const siteTotal = siteTotals.get(site) || { site, amount: 0, workers: 0 };
-      siteTotal.amount = Math.round((siteTotal.amount + payment + Number.EPSILON) * 100) / 100;
-      siteTotal.workers += 1;
-      siteTotals.set(site, siteTotal);
+      const otSite = String(submitted.otSite || site);
+      const allocations = new Map();
+      if (attendanceDays > 0) allocations.set(site, rate * attendanceDays);
+      if (ot > 0) allocations.set(otSite, (allocations.get(otSite) || 0) + rate * ot * 0.5);
+      allocations.forEach((amount, siteName) => addSiteAmount(siteName, amount));
       overtimeCount += ot;
       totalPayment = Math.round((totalPayment + payment + Number.EPSILON) * 100) / 100;
       return {
@@ -252,6 +272,7 @@ export async function updateAttendanceReview(recordId, status) {
         role: String(worker.role || "Worker").trim(),
         rate,
         site,
+        otSite,
         status: statusValue,
         ot,
         attendanceDays,

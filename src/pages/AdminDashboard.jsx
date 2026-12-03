@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 
 import { createTeamLeaderAccount, signOut } from "../services/auth";
-import { createWorker, getAdminRoster } from "../services/admin";
+import { addSite, createWorker, getAdminRoster, getAdminSites, updateSiteStatus, updateWorker } from "../services/admin";
 import { decideEmployeeRemoval, getEmployeeRemovalRequests } from "../services/admin";
 import * as XLSX from "xlsx";
 
@@ -97,7 +97,7 @@ const workerHeaders = [
 
   "Date", "Team Leader ID", "Team Leader", "Worker ID", "Worker Name",
 
-  "Role", "Site", "Attendance Status", "Work Days", "OT Units",
+  "Role", "Site", "OT Site", "Attendance Status", "Work Days", "OT Units",
 
   "Daily Rate", "Worker Payment", "Team Total", "Submission Status",
 
@@ -113,7 +113,7 @@ function workerExportRows(records) {
 
       record.date, record.employeeId, record.employeeName, worker.id, worker.name,
 
-      worker.role, worker.site, worker.status,
+      worker.role, worker.site, worker.otSite || worker.site, worker.status,
 
       worker.attendanceDays ?? (worker.status === "Present" ? 1 : worker.status === "Half Day" ? 0.5 : 0),
 
@@ -156,6 +156,10 @@ export default function AdminDashboard() {
 
   const [teamLeaders, setTeamLeaders] = useState([]);
   const [rosterWorkers, setRosterWorkers] = useState([]);
+  const [siteCatalog, setSiteCatalog] = useState([]);
+  const [siteName, setSiteName] = useState("");
+  const [editingWorkerId, setEditingWorkerId] = useState("");
+  const [editWorkerForm, setEditWorkerForm] = useState({ name: "", role: "", rate: "", site: "", teamLeaderEmployeeId: "" });
   const [removalRequests, setRemovalRequests] = useState([]);
 
   const [managementBusy, setManagementBusy] = useState(false);
@@ -246,9 +250,10 @@ async function refresh() {
 
   async function loadTeamLeaders() {
     try {
-      const roster = await getAdminRoster();
+      const [roster, sites] = await Promise.all([getAdminRoster(), getAdminSites().catch(() => [])]);
       setTeamLeaders(roster.teamLeaders.filter(leader => leader.status === "active"));
       setRosterWorkers(roster.workers);
+      setSiteCatalog(sites);
     } catch (loadError) {
       setManagementError(loadError?.message || "Could not load team leaders. Check admin Firestore permissions.");
     }
@@ -290,6 +295,46 @@ async function refresh() {
     }
   }
 
+  async function handleAddSite(event) {
+    event.preventDefault();
+    setManagementBusy(true); setManagementError(""); setManagementNotice("");
+    try {
+      await addSite(siteName);
+      const cleanName = siteName.trim();
+      setSiteName("");
+      setSiteCatalog(await getAdminSites());
+      setManagementNotice(`Site “${cleanName}” added to the attendance site list.`);
+    } catch (siteError) {
+      setManagementError(siteError?.message || "Could not add the site.");
+    } finally { setManagementBusy(false); }
+  }
+
+  async function handleSiteStatus(site, active) {
+    setManagementBusy(true); setManagementError(""); setManagementNotice("");
+    try {
+      await updateSiteStatus(site.id, active);
+      setSiteCatalog(await getAdminSites());
+      setManagementNotice(`Site “${site.name}” ${active ? "enabled" : "disabled"}.`);
+    } catch (siteError) {
+      setManagementError(siteError?.message || "Could not update site status.");
+    } finally { setManagementBusy(false); }
+  }
+
+  async function handleUpdateWorker(event) {
+    event.preventDefault();
+    setManagementBusy(true); setManagementError(""); setManagementNotice("");
+    try {
+      await updateWorker(editingWorkerId, editWorkerForm);
+      const roster = await getAdminRoster();
+      setRosterWorkers(roster.workers);
+      const updatedWorker = roster.workers.find(worker => worker.id === editingWorkerId);
+      setEditingWorkerId("");
+      setManagementNotice(`${updatedWorker?.name || editingWorkerId} details updated. Changes apply to future attendance submissions.`);
+    } catch (updateError) {
+      setManagementError(updateError?.message || "Could not update worker details.");
+    } finally { setManagementBusy(false); }
+  }
+
   const weekRecords = useMemo(
 
     () => records.filter(record => record.date && weekStart(record.date) === week),
@@ -300,19 +345,28 @@ async function refresh() {
 
   const allSites = useMemo(() => {
 
-    const names = new Set();
+    const names = new Set(siteCatalog.filter(site => site.active !== false).map(site => site.name).filter(Boolean));
 
     weekRecords.forEach(record => {
 
       (record.siteTotals || []).forEach(site => site.site && names.add(site.site));
 
-      (record.workers || []).forEach(worker => worker.site && names.add(worker.site));
+      (record.workers || []).forEach(worker => {
+        if (worker.site) names.add(worker.site);
+        if (worker.otSite) names.add(worker.otSite);
+      });
 
     });
 
     return [...names].sort();
 
-  }, [weekRecords]);
+  }, [weekRecords, siteCatalog]);
+
+  const availableSiteNames = useMemo(() => [...new Set([
+    ...siteCatalog.filter(site => site.active !== false).map(site => site.name),
+    ...rosterWorkers.map(worker => worker.site),
+    ...weekRecords.flatMap(record => (record.workers || []).flatMap(worker => [worker.site, worker.otSite])),
+  ].filter(Boolean))].sort((a, b) => a.localeCompare(b)), [siteCatalog, rosterWorkers, weekRecords]);
 
   const allTeams = useMemo(() => [...new Set(weekRecords.map(r => r.employeeId).filter(Boolean))].sort(), [weekRecords]);
 
@@ -326,13 +380,13 @@ async function refresh() {
 
       const siteMatch = siteFilter === "All Sites" ||
 
-        (record.workers || []).some(w => w.site === siteFilter) ||
+        (record.workers || []).some(w => w.site === siteFilter || w.otSite === siteFilter) ||
 
         (record.siteTotals || []).some(s => s.site === siteFilter);
 
       const textMatch = !term || [record.employeeId, record.employeeName, record.date, record.status,
 
-        ...(record.workers || []).flatMap(w => [w.name, w.id, w.role, w.site])]
+        ...(record.workers || []).flatMap(w => [w.name, w.id, w.role, w.site, w.otSite])]
 
         .some(value => String(value || "").toLowerCase().includes(term));
 
@@ -389,6 +443,7 @@ async function refresh() {
         group.ot += Number(worker.ot || 0);
 
         if (worker.site) group.sites.add(worker.site);
+        if (worker.otSite) group.sites.add(worker.otSite);
 
       });
 
@@ -423,20 +478,22 @@ async function refresh() {
       if (!(record.siteTotals || []).length) {
 
         (record.workers || []).forEach(worker => {
-
-          const name = worker.site || "Unassigned";
-
-          if (!grouped[name]) grouped[name] = { name, payment: 0, workers: 0, days: 0, ot: 0, teams: new Set() };
-
-          grouped[name].payment += Number(worker.payment || 0);
-
-          grouped[name].workers += 1;
-
-          grouped[name].days += Number(worker.attendanceDays || 0);
-
-          grouped[name].ot += Number(worker.ot || 0);
-
-          if (record.employeeId) grouped[name].teams.add(record.employeeId);
+          const workSite = worker.site || "Unassigned";
+          const otSite = worker.otSite || workSite;
+          const days = Number(worker.attendanceDays ?? (worker.status === "Present" ? 1 : worker.status === "Half Day" ? 0.5 : 0));
+          const baseAmount = Number(worker.rate || 0) * days;
+          const otAmount = Number(worker.rate || 0) * Number(worker.ot || 0) * 0.5;
+          const siteAmounts = new Map();
+          if (baseAmount > 0) siteAmounts.set(workSite, baseAmount);
+          if (otAmount > 0) siteAmounts.set(otSite, (siteAmounts.get(otSite) || 0) + otAmount);
+          siteAmounts.forEach((amount, name) => {
+            if (!grouped[name]) grouped[name] = { name, payment: 0, workers: 0, days: 0, ot: 0, teams: new Set() };
+            grouped[name].payment += amount;
+            grouped[name].workers += 1;
+            if (name === workSite) grouped[name].days += days;
+            if (name === otSite && otAmount > 0) grouped[name].ot += Number(worker.ot || 0);
+            if (record.employeeId) grouped[name].teams.add(record.employeeId);
+          });
 
         });
 
@@ -523,13 +580,14 @@ async function refresh() {
       (record.workers || []).forEach(worker => {
         const key = `${worker.id || worker.name || "Unknown"}|${worker.name || ""}`;
         if (!team.workers.has(key)) team.workers.set(key, {
-          name: worker.name || "", attendance: Object.fromEntries(dayDates.map(date => [date, { site: "", days: 0, ot: 0 }])),
+          name: worker.name || "", attendance: Object.fromEntries(dayDates.map(date => [date, { site: "", otSite: "", days: 0, ot: 0 }])),
           days: 0, paidDays: 0, rate: Number(worker.rate || 0), payment: 0,
         });
         const row = team.workers.get(key);
         const days = Number(worker.attendanceDays ?? (worker.status === "Present" ? 1 : worker.status === "Half Day" ? 0.5 : 0));
         if (row.attendance[record.date]) {
           row.attendance[record.date].site = worker.site || "";
+          row.attendance[record.date].otSite = worker.otSite || worker.site || "";
           row.attendance[record.date].days += days;
           row.attendance[record.date].ot += Number(worker.ot || 0);
         }
@@ -547,7 +605,11 @@ async function refresh() {
       const workers = [...team.workers.values()].sort((a, b) => a.name.localeCompare(b.name));
       const rows = [["Weekly Attendance report"], dayHeaderRow];
       workers.forEach((worker, index) => {
-        rows.push([index + 1, worker.name, ...dayDates.flatMap(date => [worker.attendance[date].site, ""]), "", "", "", "", "", ""]);
+        rows.push([index + 1, worker.name, ...dayDates.flatMap(date => {
+          const day = worker.attendance[date];
+          const siteText = day.ot > 0 && day.otSite && day.otSite !== day.site ? `${day.site} (OT: ${day.otSite})` : day.site;
+          return [siteText, ""];
+        }), "", "", "", "", "", ""]);
         rows.push(["", "", ...dayDates.flatMap(date => {
           const dayTotal = worker.attendance[date].days + worker.attendance[date].ot * 0.5;
           return ["", dayTotal || ""];
@@ -589,7 +651,7 @@ async function refresh() {
     const monthRecords = records.filter(record => record.date?.startsWith(month));
     const employeeRows = rosterWorkers.map(worker => ({ "Employee ID": worker.id, "Employee Name": worker.name, Role: worker.role || "Worker", "Team Leader ID": worker.teamLeaderEmployeeId || "", Site: worker.site || "", "Daily Rate": Number(worker.rate || 0), Status: worker.active === false ? "Inactive" : "Active" }));
     const attendanceRows = workerExportRows(monthRecords).map(row => Object.fromEntries(workerHeaders.map((header, index) => [header, row[index]])));
-    const paymentRows = monthRecords.flatMap(record => (record.workers || []).map(worker => ({ Date: record.date, "Team Leader ID": record.employeeId, "Team Leader": record.employeeName, "Employee ID": worker.id, "Employee Name": worker.name, Site: worker.site || "Unassigned", "Attendance Status": worker.status, "Work Days": worker.attendanceDays ?? (worker.status === "Present" ? 1 : worker.status === "Half Day" ? 0.5 : 0), "OT Units": Number(worker.ot || 0), "Daily Rate": Number(worker.rate || 0), Payment: Number(worker.payment ?? (Number(worker.rate || 0) * ((worker.status === "Present" ? 1 : worker.status === "Half Day" ? 0.5 : 0) + Number(worker.ot || 0) * 0.5))) })));
+    const paymentRows = monthRecords.flatMap(record => (record.workers || []).map(worker => ({ Date: record.date, "Team Leader ID": record.employeeId, "Team Leader": record.employeeName, "Employee ID": worker.id, "Employee Name": worker.name, Site: worker.site || "Unassigned", "OT Site": worker.otSite || worker.site || "Unassigned", "Attendance Status": worker.status, "Work Days": worker.attendanceDays ?? (worker.status === "Present" ? 1 : worker.status === "Half Day" ? 0.5 : 0), "OT Units": Number(worker.ot || 0), "Daily Rate": Number(worker.rate || 0), Payment: Number(worker.payment ?? (Number(worker.rate || 0) * ((worker.status === "Present" ? 1 : worker.status === "Half Day" ? 0.5 : 0) + Number(worker.ot || 0) * 0.5))) })));
     const workbook = XLSX.utils.book_new();
     [["Employees", employeeRows], ["Attendance", attendanceRows], ["Payments", paymentRows]].forEach(([name, rows]) => XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(rows), name));
     XLSX.writeFile(workbook, `ConstructPulse_Monthly_Reports_${month}.xlsx`);
@@ -619,8 +681,7 @@ async function refresh() {
 
       ...record,
 
-      workers: (record.workers || []).filter(worker => worker.site === site.name),
-
+      workers: (record.workers || []).filter(worker => worker.site === site.name || worker.otSite === site.name),
     })).filter(record => record.workers.length);
 
     downloadCSV(`ConstructPulse_Site\_${site.name.replace(/[^a-z0-9]/gi, "_")}\_${week}.csv`, workerHeaders, workerExportRows(selected));
@@ -731,7 +792,7 @@ async function refresh() {
               <input required value={workerForm.name} onChange={e => setWorkerForm({ ...workerForm, name: e.target.value })} placeholder="Labour name" className="rounded-md border px-3 py-2 text-sm" />
               <input value={workerForm.role} onChange={e => setWorkerForm({ ...workerForm, role: e.target.value })} placeholder="Role" className="rounded-md border px-3 py-2 text-sm" />
               <input required type="number" min="0" step="0.01" value={workerForm.rate} onChange={e => setWorkerForm({ ...workerForm, rate: e.target.value })} placeholder="Daily rate (₹)" className="rounded-md border px-3 py-2 text-sm" />
-              <input value={workerForm.site} onChange={e => setWorkerForm({ ...workerForm, site: e.target.value })} placeholder="Default site (optional)" className="rounded-md border px-3 py-2 text-sm" />
+              <select value={workerForm.site} onChange={e => setWorkerForm({ ...workerForm, site: e.target.value })} className="rounded-md border bg-white px-3 py-2 text-sm"><option value="">Default site (optional)</option>{availableSiteNames.map(site => <option key={site} value={site}>{site}</option>)}</select>
               <select required value={workerForm.teamLeaderEmployeeId} onChange={e => setWorkerForm({ ...workerForm, teamLeaderEmployeeId: e.target.value })} className="rounded-md border bg-white px-3 py-2 text-sm">
                 <option value="">Select team leader</option>
                 {teamLeaders.map(leader => <option key={leader.uid} value={leader.employeeId}>{leader.name} · {leader.employeeId}</option>)}
@@ -749,6 +810,43 @@ async function refresh() {
               <button type="submit" disabled={managementBusy} className="rounded-md bg-slate-900 px-3 py-2 text-sm font-bold text-white disabled:opacity-50">{managementBusy ? "Saving…" : "Add Team Leader"}</button>
             </form>
 
+            <div className="rounded-lg border border-slate-200 p-3">
+              <h3 className="mb-2 text-sm font-bold">Manage work sites</h3>
+              <form onSubmit={handleAddSite} className="flex flex-wrap gap-2">
+                <input required maxLength={80} value={siteName} onChange={event => setSiteName(event.target.value)} placeholder="New site name" className="min-w-0 flex-1 rounded-md border px-3 py-2 text-sm" />
+                <button type="submit" disabled={managementBusy} className="rounded-md bg-slate-900 px-3 py-2 text-sm font-bold text-white disabled:opacity-50">Add Site</button>
+              </form>
+              <div className="mt-3 flex flex-wrap gap-2">
+                {siteCatalog.map(site => <span key={site.id} className={`inline-flex items-center gap-2 rounded-full border px-2 py-1 text-xs ${site.active === false ? "border-slate-200 text-slate-400" : "border-blue-200 text-blue-800"}`}>
+                  {site.name}
+                  <button type="button" disabled={managementBusy} onClick={() => handleSiteStatus(site, site.active === false)} className="font-bold underline disabled:opacity-50">{site.active === false ? "Enable" : "Disable"}</button>
+                </span>)}
+                {!siteCatalog.length && <span className="text-xs text-slate-500">No admin-managed sites yet.</span>}
+              </div>
+            </div>
+
+          </div>
+
+          <div className="mt-4 rounded-lg border border-slate-200 p-3">
+            <h3 className="mb-2 text-sm font-bold">Worker details</h3>
+            <div className="divide-y divide-slate-100">
+              {rosterWorkers.map(worker => editingWorkerId === worker.id ? (
+                <form key={worker.id} onSubmit={handleUpdateWorker} className="grid gap-2 py-3 sm:grid-cols-2 lg:grid-cols-3">
+                  <input required value={editWorkerForm.name} onChange={event => setEditWorkerForm({ ...editWorkerForm, name: event.target.value })} placeholder="Worker name" className="rounded-md border px-3 py-2 text-sm" />
+                  <input value={editWorkerForm.role} onChange={event => setEditWorkerForm({ ...editWorkerForm, role: event.target.value })} placeholder="Role" className="rounded-md border px-3 py-2 text-sm" />
+                  <input required type="number" min="0" step="0.01" value={editWorkerForm.rate} onChange={event => setEditWorkerForm({ ...editWorkerForm, rate: event.target.value })} placeholder="Daily rate" className="rounded-md border px-3 py-2 text-sm" />
+                  <select value={editWorkerForm.site} onChange={event => setEditWorkerForm({ ...editWorkerForm, site: event.target.value })} className="rounded-md border bg-white px-3 py-2 text-sm"><option value="">No default site</option>{availableSiteNames.map(site => <option key={site} value={site}>{site}</option>)}</select>
+                  <select required value={editWorkerForm.teamLeaderEmployeeId} onChange={event => setEditWorkerForm({ ...editWorkerForm, teamLeaderEmployeeId: event.target.value })} className="rounded-md border bg-white px-3 py-2 text-sm"><option value="">Select team leader</option>{teamLeaders.map(leader => <option key={leader.uid} value={leader.employeeId}>{leader.name} · {leader.employeeId}</option>)}</select>
+                  <div className="flex gap-2"><button type="submit" disabled={managementBusy} className="rounded-md bg-orange-500 px-3 py-2 text-sm font-bold text-white disabled:opacity-50">Save</button><button type="button" onClick={() => setEditingWorkerId("")} className="rounded-md border px-3 py-2 text-sm font-bold">Cancel</button></div>
+                </form>
+              ) : (
+                <div key={worker.id} className="flex flex-wrap items-center justify-between gap-2 py-2 text-sm">
+                  <div><b>{worker.name}</b> <span className="text-slate-500">· {worker.id} · {worker.role || "Worker"} · {money(worker.rate)}/day · {worker.site || "No default site"}</span></div>
+                  <button type="button" onClick={() => { setEditingWorkerId(worker.id); setEditWorkerForm({ name: worker.name || "", role: worker.role || "", rate: worker.rate ?? "", site: worker.site || "", teamLeaderEmployeeId: worker.teamLeaderEmployeeId || "" }); }} className="rounded-md border px-3 py-1.5 text-xs font-bold">Edit details</button>
+                </div>
+              ))}
+              {!rosterWorkers.length && <p className="py-2 text-xs text-slate-500">No workers have been added yet.</p>}
+            </div>
           </div>
 
         </section>
@@ -811,9 +909,9 @@ async function refresh() {
 
                 <table className="w-full min-w-[980px] text-left text-xs">
 
-                  <thead className="bg-slate-50 text-[10px] uppercase tracking-wide text-slate-500"><tr>{["Date", "Worker ID", "Worker Name", "Job Role", "Site", "Status", "Work Days", "OT Units", "Daily Rate", "Total Payable"].map(h => <th key={h} className="px-3 py-3">{h}</th>)}</tr></thead>
+                  <thead className="bg-slate-50 text-[10px] uppercase tracking-wide text-slate-500"><tr>{["Date", "Worker ID", "Worker Name", "Job Role", "Work Site", "OT Site", "Status", "Work Days", "OT Units", "Daily Rate", "Total Payable"].map(h => <th key={h} className="px-3 py-3">{h}</th>)}</tr></thead>
 
-                  <tbody>{team.workers.map((worker, index) => <tr key={`${worker.id}-${worker.attendanceDate}-${index}`} className="border-t"><td className="px-3 py-3">{dateText(worker.attendanceDate)}</td><td className="px-3 py-3">{worker.id || "—"}</td><td className="px-3 py-3 font-semibold">{worker.name || "—"}</td><td className="px-3 py-3">{worker.role || "—"}</td><td className="px-3 py-3">{worker.site || "Unassigned"}</td><td className="px-3 py-3">{worker.status || "—"}</td><td className="px-3 py-3">{Number(worker.attendanceDays ?? (worker.status === "Present" ? 1 : worker.status === "Half Day" ? 0.5 : 0)).toFixed(1)}</td><td className="px-3 py-3">{Number(worker.ot || 0)}</td><td className="px-3 py-3">{money(worker.rate)}</td><td className="px-3 py-3 font-bold">{money(worker.payment)}</td></tr>)}</tbody>
+                  <tbody>{team.workers.map((worker, index) => <tr key={`${worker.id}-${worker.attendanceDate}-${index}`} className="border-t"><td className="px-3 py-3">{dateText(worker.attendanceDate)}</td><td className="px-3 py-3">{worker.id || "—"}</td><td className="px-3 py-3 font-semibold">{worker.name || "—"}</td><td className="px-3 py-3">{worker.role || "—"}</td><td className="px-3 py-3">{worker.site || "Unassigned"}</td><td className="px-3 py-3">{worker.otSite || worker.site || "Unassigned"}</td><td className="px-3 py-3">{worker.status || "—"}</td><td className="px-3 py-3">{Number(worker.attendanceDays ?? (worker.status === "Present" ? 1 : worker.status === "Half Day" ? 0.5 : 0)).toFixed(1)}</td><td className="px-3 py-3">{Number(worker.ot || 0)}</td><td className="px-3 py-3">{money(worker.rate)}</td><td className="px-3 py-3 font-bold">{money(worker.payment)}</td></tr>)}</tbody>
 
                 </table>
 
