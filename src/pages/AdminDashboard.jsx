@@ -545,25 +545,22 @@ async function refresh() {
     const usedNames = new Set();
     teams.forEach((team, teamId) => {
       const workers = [...team.workers.values()].sort((a, b) => a.name.localeCompare(b.name));
-      const rows = [[`Weekly Attendance report · ${teamId} · ${team.name}`], dayHeaderRow];
+      const rows = [["Weekly Attendance report"], dayHeaderRow];
       workers.forEach((worker, index) => {
         rows.push([index + 1, worker.name, ...dayDates.flatMap(date => [worker.attendance[date].site, ""]), "", "", "", "", "", ""]);
         rows.push(["", "", ...dayDates.flatMap(date => {
           const dayTotal = worker.attendance[date].days + worker.attendance[date].ot * 0.5;
           return ["", dayTotal || ""];
-        }), worker.paidDays, worker.rate, worker.payment, 0, 0, worker.payment]);
-        rows.push(["", "OT", ...dayDates.flatMap(date => ["", worker.attendance[date].ot || ""]), "", "", "", "", "", ""]);
+        }), worker.paidDays, worker.rate, worker.payment, "", "", worker.payment]);
       });
-      rows.push(["", "Grand Total", ...dayDates.flatMap(date => ["", workers.reduce((sum, worker) => sum + worker.attendance[date].days + worker.attendance[date].ot * 0.5, 0)]),
-        workers.reduce((sum, worker) => sum + worker.paidDays, 0), "", workers.reduce((sum, worker) => sum + worker.payment, 0), "", "", workers.reduce((sum, worker) => sum + worker.payment, 0)]);
       const sheet = XLSX.utils.aoa_to_sheet(rows);
       const lastColumn = 1 + 1 + dayDates.length * 2 + 6 - 1;
       sheet["!merges"] = [{ s: { r: 0, c: 0 }, e: { r: 0, c: lastColumn } },
         ...dayDates.map((_, index) => ({ s: { r: 1, c: 2 + index * 2 }, e: { r: 1, c: 3 + index * 2 } }))];
       workers.forEach((_, index) => {
-        const firstWorkerRow = 2 + index * 3;
+        const firstWorkerRow = 2 + index * 2;
         sheet["!merges"].push(
-          { s: { r: firstWorkerRow, c: 0 }, e: { r: firstWorkerRow + 2, c: 0 } },
+          { s: { r: firstWorkerRow, c: 0 }, e: { r: firstWorkerRow + 1, c: 0 } },
           { s: { r: firstWorkerRow, c: 1 }, e: { r: firstWorkerRow + 1, c: 1 } },
         );
       });
@@ -577,7 +574,7 @@ async function refresh() {
       XLSX.utils.book_append_sheet(workbook, sheet, sheetName);
     });
     if (!teams.size) {
-      const sheet = XLSX.utils.aoa_to_sheet([[`Weekly Attendance report · ${dateText(week)} – ${dateText(weekEnd)}`], dayHeaderRow]);
+      const sheet = XLSX.utils.aoa_to_sheet([["Weekly Attendance report"], dayHeaderRow]);
       XLSX.utils.book_append_sheet(workbook, sheet, "Weekly Muster");
     }
     XLSX.writeFile(workbook, filename);

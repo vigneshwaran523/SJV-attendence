@@ -120,7 +120,7 @@ service cloud.firestore {
             && request.resource.data.createdAt == resource.data.createdAt
             && request.resource.data.submittedAt == request.time
             && request.resource.data.updatedAt == request.time
-            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'reviewStatus', 'payrollStatus', 'payrollVerifiedAt', 'payrollVerifiedBy', 'editAllowed', 'overtimeCount', 'totalPayment', 'siteTotals', 'workers', 'note', 'rosterSummary', 'submittedAt', 'updatedAt']));
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'reviewStatus', 'reviewedAt', 'payrollStatus', 'payrollVerifiedAt', 'payrollVerifiedBy', 'editAllowed', 'editGrantedAt', 'overtimeCount', 'totalPayment', 'siteTotals', 'workers', 'note', 'rosterSummary', 'submittedAt', 'updatedAt']));
       allow delete: if admin();
     }
   }
