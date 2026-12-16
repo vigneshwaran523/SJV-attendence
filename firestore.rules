@@ -62,6 +62,34 @@ service cloud.firestore {
       allow delete: if false;
     }
 
+    match /passwordChangeRequests/{employeeId} {
+      allow create: if leaderOwns(employeeId)
+        && request.resource.data.employeeId == employeeId
+        && request.resource.data.employeeName is string
+        && request.resource.data.status == 'pending'
+        && request.resource.data.requestedAt == request.time
+        && request.resource.data.keys().hasOnly(['employeeId', 'employeeName', 'status', 'requestedAt']);
+      allow read: if admin() || leaderOwns(employeeId);
+      allow update: if (admin()
+          && resource.data.status == 'pending'
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'reviewedAt'])
+          && request.resource.data.status in ['approved', 'rejected']
+          && request.resource.data.reviewedAt == request.time)
+        || (leaderOwns(employeeId)
+          && request.resource.data.employeeId == resource.data.employeeId
+          && resource.data.status in ['completed', 'rejected']
+          && request.resource.data.status == 'pending'
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'requestedAt'])
+          && request.resource.data.requestedAt == request.time)
+        || (leaderOwns(employeeId)
+          && resource.data.status == 'approved'
+          && request.resource.data.employeeId == resource.data.employeeId
+          && request.resource.data.status == 'completed'
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'completedAt'])
+          && request.resource.data.completedAt == request.time);
+      allow delete: if false;
+    }
+
     match /attendanceEditRequests/{requestId} {
       allow create: if leaderOwns(request.resource.data.employeeId)
         && request.resource.data.keys().hasOnly(['attendanceId', 'employeeId', 'employeeName', 'date', 'reason', 'status', 'requestedAt'])

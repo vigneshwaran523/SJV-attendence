@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 
 import { createTeamLeaderAccount, signOut } from "../services/auth";
-import { addSite, createWorker, getAdminRoster, getAdminSites, updateSiteStatus, updateWorker } from "../services/admin";
+import { addSite, createWorker, decidePasswordChangeRequest, getAdminRoster, getAdminSites, getPasswordChangeRequests, updateSiteStatus, updateTeamLeaderAccount, updateWorker } from "../services/admin";
 import { decideEmployeeRemoval, getEmployeeRemovalRequests } from "../services/admin";
 import * as XLSX from "xlsx";
 
@@ -160,7 +160,10 @@ export default function AdminDashboard() {
   const [siteName, setSiteName] = useState("");
   const [editingWorkerId, setEditingWorkerId] = useState("");
   const [editWorkerForm, setEditWorkerForm] = useState({ name: "", role: "", rate: "", site: "", teamLeaderEmployeeId: "" });
+  const [editingLeaderUid, setEditingLeaderUid] = useState("");
+  const [editLeaderForm, setEditLeaderForm] = useState({ name: "" });
   const [removalRequests, setRemovalRequests] = useState([]);
+  const [passwordChangeRequests, setPasswordChangeRequests] = useState([]);
 
   const [managementBusy, setManagementBusy] = useState(false);
 
@@ -175,6 +178,8 @@ export default function AdminDashboard() {
   const week = weekStart(selectedDate);
 
   const weekEnd = shiftDate(week, 6);
+
+  const activeTeamLeaders = teamLeaders.filter(leader => leader.status === "active");
 
 async function refresh() {
 
@@ -231,6 +236,7 @@ async function refresh() {
     setEditRequests(editRequests);
 
     try { setRemovalRequests(await getEmployeeRemovalRequests()); } catch (requestError) { console.warn("Could not load employee removal requests", requestError); }
+    try { setPasswordChangeRequests(await getPasswordChangeRequests()); } catch (requestError) { console.warn("Could not load password change requests", requestError); }
 
     console.log("Admin dashboard data loaded successfully.");
 
@@ -251,7 +257,7 @@ async function refresh() {
   async function loadTeamLeaders() {
     try {
       const [roster, sites] = await Promise.all([getAdminRoster(), getAdminSites().catch(() => [])]);
-      setTeamLeaders(roster.teamLeaders.filter(leader => leader.status === "active"));
+      setTeamLeaders(roster.teamLeaders);
       setRosterWorkers(roster.workers);
       setSiteCatalog(sites);
     } catch (loadError) {
@@ -332,6 +338,34 @@ async function refresh() {
       setManagementNotice(`${updatedWorker?.name || editingWorkerId} details updated. Changes apply to future attendance submissions.`);
     } catch (updateError) {
       setManagementError(updateError?.message || "Could not update worker details.");
+    } finally { setManagementBusy(false); }
+  }
+
+  async function handleWorkerStatus(worker, active) {
+    setManagementBusy(true); setManagementError(""); setManagementNotice("");
+    try {
+      await updateWorker(worker.id, { active });
+      const roster = await getAdminRoster();
+      setRosterWorkers(roster.workers);
+      setManagementNotice(`${worker.name || worker.id} ${active ? "re-added to the active roster" : "marked inactive"}.`);
+    } catch (statusError) {
+      setManagementError(statusError?.message || "Could not update worker status.");
+    } finally { setManagementBusy(false); }
+  }
+
+  async function handleUpdateTeamLeader(event) {
+    event.preventDefault();
+    setManagementBusy(true); setManagementError(""); setManagementNotice("");
+    try {
+      await updateTeamLeaderAccount({ uid: editingLeaderUid, name: editLeaderForm.name });
+      const roster = await getAdminRoster();
+      setTeamLeaders(roster.teamLeaders);
+      const updatedLeader = roster.teamLeaders.find(leader => leader.uid === editingLeaderUid);
+      setEditingLeaderUid("");
+      setEditLeaderForm({ name: "" });
+      setManagementNotice(`Team leader ${updatedLeader?.employeeId || "account"} name updated.`);
+    } catch (updateError) {
+      setManagementError(updateError?.message || "Could not update team leader account.");
     } finally { setManagementBusy(false); }
   }
 
@@ -667,6 +701,17 @@ async function refresh() {
     finally { setBusy(false); }
   }
 
+  async function reviewPasswordChangeRequest(request, status) {
+    setBusy(true); setError(""); setNotice("");
+    try {
+      await decidePasswordChangeRequest(request, status);
+      setNotice(status === "approved" ? `Password change approved for ${request.employeeName}.` : `Password change request rejected for ${request.employeeName}.`);
+      setPasswordChangeRequests(await getPasswordChangeRequests());
+    } catch (reviewError) {
+      setError(reviewError?.message || "Could not review the password change request.");
+    } finally { setBusy(false); }
+  }
+
   function exportTeam(team) {
 
     const selected = filteredRecords.filter(r => r.employeeId === team.id);
@@ -795,10 +840,10 @@ async function refresh() {
               <select value={workerForm.site} onChange={e => setWorkerForm({ ...workerForm, site: e.target.value })} className="rounded-md border bg-white px-3 py-2 text-sm"><option value="">Default site (optional)</option>{availableSiteNames.map(site => <option key={site} value={site}>{site}</option>)}</select>
               <select required value={workerForm.teamLeaderEmployeeId} onChange={e => setWorkerForm({ ...workerForm, teamLeaderEmployeeId: e.target.value })} className="rounded-md border bg-white px-3 py-2 text-sm">
                 <option value="">Select team leader</option>
-                {teamLeaders.map(leader => <option key={leader.uid} value={leader.employeeId}>{leader.name} · {leader.employeeId}</option>)}
+                {activeTeamLeaders.map(leader => <option key={leader.uid} value={leader.employeeId}>{leader.name} · {leader.employeeId}</option>)}
               </select>
-              <button type="submit" disabled={managementBusy || !teamLeaders.length} className="rounded-md bg-orange-500 px-3 py-2 text-sm font-bold text-white disabled:opacity-50 sm:col-span-2">{managementBusy ? "Saving…" : "Add Labour"}</button>
-              {!teamLeaders.length && <p className="text-xs text-amber-700 sm:col-span-2">Add a team leader first to assign labour.</p>}
+              <button type="submit" disabled={managementBusy || !activeTeamLeaders.length} className="rounded-md bg-orange-500 px-3 py-2 text-sm font-bold text-white disabled:opacity-50 sm:col-span-2">{managementBusy ? "Saving…" : "Add Labour"}</button>
+              {!activeTeamLeaders.length && <p className="text-xs text-amber-700 sm:col-span-2">Add a team leader first to assign labour.</p>}
             </form>
 
             <form onSubmit={handleAddTeamLeader} className="grid content-start gap-2 rounded-lg border border-slate-200 p-3">
@@ -809,6 +854,26 @@ async function refresh() {
               <p className="text-[11px] leading-4 text-slate-500">The leader signs in with their employee ID. The password is not saved in Firestore.</p>
               <button type="submit" disabled={managementBusy} className="rounded-md bg-slate-900 px-3 py-2 text-sm font-bold text-white disabled:opacity-50">{managementBusy ? "Saving…" : "Add Team Leader"}</button>
             </form>
+
+            <div className="rounded-lg border border-slate-200 p-3">
+              <h3 className="mb-2 text-sm font-bold">Team leader accounts</h3>
+              <div className="divide-y divide-slate-100">
+                {teamLeaders.map(leader => editingLeaderUid === leader.uid ? (
+                  <form key={leader.uid} onSubmit={handleUpdateTeamLeader} className="grid gap-2 py-3 sm:grid-cols-2">
+                    <input required value={editLeaderForm.name} onChange={event => setEditLeaderForm({ ...editLeaderForm, name: event.target.value })} placeholder="Team leader name" className="rounded-md border px-3 py-2 text-sm" />
+                    <input readOnly value={leader.employeeId || ""} aria-label="Team leader Employee ID" className="rounded-md border bg-slate-50 px-3 py-2 text-sm text-slate-600" />
+                    <p className="text-[11px] text-slate-500 sm:col-span-2">Employee ID is the login ID and is view-only here.</p>
+                    <div className="flex gap-2 sm:col-span-2"><button type="submit" disabled={managementBusy} className="rounded-md bg-orange-500 px-3 py-2 text-sm font-bold text-white disabled:opacity-50">Save name</button><button type="button" onClick={() => { setEditingLeaderUid(""); setEditLeaderForm({ name: "" }); }} className="rounded-md border px-3 py-2 text-sm font-bold">Cancel</button></div>
+                  </form>
+                ) : (
+                  <div key={leader.uid} className="flex flex-wrap items-center justify-between gap-2 py-2 text-sm">
+                    <div><b>{leader.name}</b><span className="text-slate-500"> · {leader.employeeId} · {leader.status || "active"}</span></div>
+                    <button type="button" onClick={() => { setEditingLeaderUid(leader.uid); setEditLeaderForm({ name: leader.name || "" }); }} className="rounded-md border px-3 py-1.5 text-xs font-bold">Edit account</button>
+                  </div>
+                ))}
+                {!teamLeaders.length && <p className="py-2 text-xs text-slate-500">No team leader accounts yet.</p>}
+              </div>
+            </div>
 
             <div className="rounded-lg border border-slate-200 p-3">
               <h3 className="mb-2 text-sm font-bold">Manage work sites</h3>
@@ -841,8 +906,11 @@ async function refresh() {
                 </form>
               ) : (
                 <div key={worker.id} className="flex flex-wrap items-center justify-between gap-2 py-2 text-sm">
-                  <div><b>{worker.name}</b> <span className="text-slate-500">· {worker.id} · {worker.role || "Worker"} · {money(worker.rate)}/day · {worker.site || "No default site"}</span></div>
-                  <button type="button" onClick={() => { setEditingWorkerId(worker.id); setEditWorkerForm({ name: worker.name || "", role: worker.role || "", rate: worker.rate ?? "", site: worker.site || "", teamLeaderEmployeeId: worker.teamLeaderEmployeeId || "" }); }} className="rounded-md border px-3 py-1.5 text-xs font-bold">Edit details</button>
+                  <div><b>{worker.name}</b> <span className="text-slate-500">· {worker.id} · {worker.role || "Worker"} · {money(worker.rate)}/day · {worker.site || "No default site"}</span> {worker.active === false && <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-600">Inactive</span>}</div>
+                  <div className="flex gap-2">
+                    <button type="button" onClick={() => { setEditingWorkerId(worker.id); setEditWorkerForm({ name: worker.name || "", role: worker.role || "", rate: worker.rate ?? "", site: worker.site || "", teamLeaderEmployeeId: worker.teamLeaderEmployeeId || "" }); }} className="rounded-md border px-3 py-1.5 text-xs font-bold">Edit details</button>
+                    {worker.active === false && <button type="button" disabled={managementBusy} onClick={() => handleWorkerStatus(worker, true)} className="rounded-md bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white disabled:opacity-50">Re-add</button>}
+                  </div>
                 </div>
               ))}
               {!rosterWorkers.length && <p className="py-2 text-xs text-slate-500">No workers have been added yet.</p>}
@@ -967,6 +1035,15 @@ async function refresh() {
 
           </tbody></table></div>
 
+        </section>
+
+        <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+
+          <div><h2 className="font-extrabold">Password Change Requests</h2><p className="text-xs text-slate-500">Team leaders can change their password on Attendance only after approval.</p></div>
+          <div className="mt-4 space-y-3">
+            {passwordChangeRequests.filter(request => request.status === "pending").map(request => <article key={request.id} className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-200 bg-amber-50/50 p-3"><div><b>{request.employeeName} · {request.employeeId}</b><div className="text-xs text-slate-600">Requested password change approval</div></div><div className="flex gap-2"><button disabled={busy} onClick={() => reviewPasswordChangeRequest(request, "approved")} className="rounded-md bg-emerald-600 px-3 py-2 text-xs font-bold text-white disabled:opacity-50">Approve</button><button disabled={busy} onClick={() => reviewPasswordChangeRequest(request, "rejected")} className="rounded-md border border-rose-200 bg-white px-3 py-2 text-xs font-bold text-rose-700 disabled:opacity-50">Reject</button></div></article>)}
+            {!passwordChangeRequests.some(request => request.status === "pending") && <p className="text-sm text-slate-500">No pending password change requests.</p>}
+          </div>
         </section>
 
         <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">

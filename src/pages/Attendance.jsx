@@ -16,8 +16,8 @@ import {
   LogOut,
   MoreVertical,
 } from "lucide-react";
-import { requestWorkerRemoval } from "../services/admin";
-import { signOut } from "../services/auth";
+import { completePasswordChangeRequest, requestPasswordChange, requestWorkerRemoval, watchPasswordChangeRequest } from "../services/admin";
+import { changeMyPassword, signOut } from "../services/auth";
 import { useAuth } from "../auth/AuthProvider";
 import {
   getActiveSites,
@@ -73,10 +73,29 @@ export default function Attendance() {
   const [editRequests, setEditRequests] = useState([]);
   const [editReason, setEditReason] = useState("");
   const [showEditRequest, setShowEditRequest] = useState(false);
+  const [passwordChangeRequest, setPasswordChangeRequest] = useState(null);
+  const [passwordRequestLoading, setPasswordRequestLoading] = useState(true);
+  const [passwordForm, setPasswordForm] = useState({ current: "", next: "", confirm: "" });
+  const [passwordBusy, setPasswordBusy] = useState(false);
   const isLocked = Boolean(dateRecord && dateRecord.editAllowed !== true);
   const pendingRequest = editRequests.some(
     (request) => request.date === selectedDate && request.status === "pending",
   );
+
+  useEffect(() => {
+    if (!emp) {
+      setPasswordRequestLoading(false);
+      return;
+    }
+    setPasswordRequestLoading(true);
+    return watchPasswordChangeRequest(emp, (request) => {
+      setPasswordChangeRequest(request);
+      setPasswordRequestLoading(false);
+    }, (loadError) => {
+      setError(`Could not check password change approval: ${loadError?.message || "Check Firestore permissions."}`);
+      setPasswordRequestLoading(false);
+    });
+  }, [emp]);
 
   useEffect(() => {
     if (!emp) {
@@ -341,6 +360,36 @@ function changeWorker(id, changes) {
       setError(requestError?.message || "Could not send deletion request.");
     } finally { setBusy(false); }
   }
+
+  async function sendPasswordChangeRequest() {
+    setPasswordBusy(true); setError(""); setMessage("");
+    try {
+      await requestPasswordChange(emp, leaderName);
+      setMessage("Password change request sent to your administrator.");
+    } catch (requestError) {
+      setError(requestError?.message || "Could not send the password change request.");
+    } finally { setPasswordBusy(false); }
+  }
+
+  async function handlePasswordChange(event) {
+    event.preventDefault();
+    if (passwordForm.next !== passwordForm.confirm) {
+      setError("New password and confirmation do not match.");
+      return;
+    }
+    if (passwordChangeRequest?.status !== "approved") return;
+    setPasswordBusy(true); setError(""); setMessage("");
+    try {
+      await changeMyPassword(passwordForm.current, passwordForm.next);
+      await completePasswordChangeRequest(emp);
+      setPasswordChangeRequest({ ...passwordChangeRequest, status: "completed" });
+      setPasswordForm({ current: "", next: "", confirm: "" });
+      setMessage("Your password was changed successfully.");
+    } catch (passwordError) {
+      setError(passwordError?.message || "Could not change your password.");
+    } finally { setPasswordBusy(false); }
+  }
+
   function handleTabClick(label) {
     setTab(label);
     if (label === "Submit") {
@@ -574,6 +623,22 @@ function changeWorker(id, changes) {
             {error}
           </div>
         )}
+        <section className="grid gap-3 rounded-xl border border-slate-200 bg-white p-4 text-sm">
+          <div><h2 className="font-bold">Change sign-in password</h2><p className="mt-1 text-xs text-slate-500">Request admin approval first. Once approved, enter your current password and choose a new one.</p></div>
+          {passwordRequestLoading ? <p className="text-xs text-slate-500">Checking approval…</p> : <>
+            {passwordChangeRequest?.status === "pending" && <p className="rounded-lg bg-amber-50 p-3 text-xs text-amber-800">Your request is waiting for admin approval. The change button is locked.</p>}
+            {passwordChangeRequest?.status === "approved" && <p className="rounded-lg bg-emerald-50 p-3 text-xs text-emerald-800">Approved. You may change your password now.</p>}
+            <form onSubmit={handlePasswordChange} className="grid gap-3">
+              <input required type="password" autoComplete="current-password" disabled={passwordChangeRequest?.status !== "approved" || passwordBusy} value={passwordForm.current} onChange={event => setPasswordForm({ ...passwordForm, current: event.target.value })} placeholder="Current password" className="rounded-lg border border-slate-300 px-3 py-2 disabled:bg-slate-100" />
+              <div className="grid gap-3 sm:grid-cols-2">
+                <input required minLength={6} type="password" autoComplete="new-password" disabled={passwordChangeRequest?.status !== "approved" || passwordBusy} value={passwordForm.next} onChange={event => setPasswordForm({ ...passwordForm, next: event.target.value })} placeholder="New password (6+ characters)" className="rounded-lg border border-slate-300 px-3 py-2 disabled:bg-slate-100" />
+                <input required minLength={6} type="password" autoComplete="new-password" disabled={passwordChangeRequest?.status !== "approved" || passwordBusy} value={passwordForm.confirm} onChange={event => setPasswordForm({ ...passwordForm, confirm: event.target.value })} placeholder="Confirm new password" className="rounded-lg border border-slate-300 px-3 py-2 disabled:bg-slate-100" />
+              </div>
+              <button type="submit" disabled={passwordBusy || passwordRequestLoading || passwordChangeRequest?.status !== "approved"} className="w-fit rounded-lg bg-slate-900 px-4 py-2 font-bold text-white disabled:cursor-not-allowed disabled:opacity-40">{passwordBusy && passwordChangeRequest?.status === "approved" ? "Updating…" : "Change Password"}</button>
+            </form>
+            {passwordChangeRequest?.status !== "pending" && passwordChangeRequest?.status !== "approved" && <div className="flex flex-wrap items-center justify-between gap-2"><p className="text-xs text-slate-500">{passwordChangeRequest?.status === "rejected" ? "Your last request was declined. You may request again." : passwordChangeRequest?.status === "completed" ? "Password change complete. Request approval again if you need another change." : "No password change request is waiting."}</p><button type="button" disabled={passwordBusy} onClick={sendPasswordChangeRequest} className="rounded-lg bg-slate-900 px-4 py-2 font-bold text-white disabled:opacity-50">{passwordBusy ? "Sending…" : "Request Admin Approval"}</button></div>}
+          </>}
+        </section>
         {dateRecord && (
           <div className={`rounded-xl border p-3 text-sm ${isLocked ? "border-amber-300 bg-amber-50 text-amber-900" : "border-blue-200 bg-blue-50 text-blue-900"}`}>
             <strong>{isLocked ? "Attendance submitted and locked" : "Admin approved this date for editing"}</strong>

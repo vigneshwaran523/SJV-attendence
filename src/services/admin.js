@@ -2,9 +2,12 @@ import {
   collection,
   addDoc,
   doc,
+  getDoc,
   getDocs,
+  onSnapshot,
   runTransaction,
   serverTimestamp,
+  setDoc,
   updateDoc,
 } from "firebase/firestore";
 import { db } from "./firebase";
@@ -106,6 +109,13 @@ export async function updateSiteStatus(siteId, active) {
   await updateDoc(doc(db, "sites", siteId), { active, updatedAt: serverTimestamp() });
 }
 
+export async function updateTeamLeaderAccount({ uid, name }) {
+  const cleanName = String(name || "").trim();
+  if (!uid || !cleanName) throw new Error("Choose a team leader and enter their name.");
+  await updateDoc(doc(db, "users", uid), { name: cleanName, updatedAt: serverTimestamp() });
+  return { uid, name: cleanName, passwordUpdated: false };
+}
+
 export async function updateTeamLeaderStatus(uid, status) {
   if (!["active", "disabled"].includes(status)) {
     throw new Error("Choose a valid team leader status.");
@@ -127,6 +137,58 @@ export async function requestWorkerRemoval(worker, leader) {
 export async function getEmployeeRemovalRequests() {
   const snapshot = await getDocs(collection(db, "employeeRemovalRequests"));
   return snapshot.docs.map(item => ({ id: item.id, ...item.data() }));
+}
+
+const passwordChangeRequests = collection(db, "passwordChangeRequests");
+
+export function watchPasswordChangeRequest(employeeId, onChange, onError) {
+  const id = String(employeeId || "").trim().toUpperCase();
+  if (!id) return () => {};
+  return onSnapshot(doc(db, "passwordChangeRequests", id), (snapshot) => {
+    onChange(snapshot.exists() ? { id: snapshot.id, ...snapshot.data() } : null);
+  }, onError);
+}
+
+export async function requestPasswordChange(employeeId, employeeName) {
+  const id = String(employeeId || "").trim().toUpperCase();
+  if (!id) throw new Error("Your employee ID is missing. Sign in again.");
+  const requestRef = doc(db, "passwordChangeRequests", id);
+  const existing = await getDoc(requestRef);
+  if (existing.exists() && ["pending", "approved"].includes(existing.data().status)) {
+    throw new Error(existing.data().status === "pending" ? "Your password change request is waiting for admin approval." : "Your password change is already approved. Use the form below to change it.");
+  }
+  const requestData = {
+    employeeId: id,
+    employeeName: String(employeeName || "Team leader"),
+    status: "pending",
+    requestedAt: serverTimestamp(),
+  };
+  if (existing.exists()) {
+    await updateDoc(requestRef, { status: "pending", requestedAt: serverTimestamp() });
+  } else {
+    await setDoc(requestRef, requestData);
+  }
+}
+
+export async function getPasswordChangeRequests() {
+  const snapshot = await getDocs(passwordChangeRequests);
+  return snapshot.docs.map(item => ({ id: item.id, ...item.data() }));
+}
+
+export async function decidePasswordChangeRequest(request, status) {
+  if (!["approved", "rejected"].includes(status)) throw new Error("Choose approve or reject.");
+  await updateDoc(doc(db, "passwordChangeRequests", request.id), {
+    status,
+    reviewedAt: serverTimestamp(),
+  });
+}
+
+export async function completePasswordChangeRequest(employeeId) {
+  const id = String(employeeId || "").trim().toUpperCase();
+  await updateDoc(doc(db, "passwordChangeRequests", id), {
+    status: "completed",
+    completedAt: serverTimestamp(),
+  });
 }
 
 export async function decideEmployeeRemoval(request, status) {

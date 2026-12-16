@@ -2,9 +2,12 @@
 import {
   createUserWithEmailAndPassword,
   deleteUser,
+  EmailAuthProvider,
   getAuth,
+  reauthenticateWithCredential,
   signInWithEmailAndPassword,
   signOut as firebaseSignOut,
+  updatePassword,
 } from "firebase/auth";
 
 import { deleteApp, initializeApp } from "firebase/app";
@@ -272,4 +275,25 @@ export async function signOut() {
     sessionStorage.removeItem(`constructpulse-session-${auth.currentUser.uid}`);
   }
   await firebaseSignOut(auth);
+}
+
+export async function changeMyPassword(currentPassword, newPassword) {
+  const user = auth.currentUser;
+  if (!user?.email) throw new Error("Sign in again before changing your password.");
+  if (!currentPassword) throw new Error("Enter your current password.");
+  if (String(newPassword || "").length < 6) throw new Error("New password must contain at least 6 characters.");
+
+  const credential = EmailAuthProvider.credential(user.email, currentPassword);
+  try {
+    await reauthenticateWithCredential(user, credential);
+    await updatePassword(user, newPassword);
+  } catch (error) {
+    if (["auth/invalid-credential", "auth/wrong-password", "auth/invalid-login-credentials"].includes(error?.code)) {
+      throw new Error("Current password is incorrect.");
+    }
+    if (error?.code === "auth/requires-recent-login") {
+      throw new Error("Please sign out and sign in again, then change your password.");
+    }
+    throw error;
+  }
 }
